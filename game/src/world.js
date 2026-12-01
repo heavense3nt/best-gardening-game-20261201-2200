@@ -1,452 +1,392 @@
-// Taman Ceria's rules and state, with no drawing and no browser in it: the garden
-// beds, crops and their growth, soil water, fertilizer, weeds and pests, the day
-// and season cycle, weather, the shop, daily quests, coins and score. step() advances
-// one fixed step and returns what happened as bit flags, so the caller can react
-// (sounds, toasts) without the world knowing about screens or sound.
+// Taman Ceria — world.js
+// Aturan main murni (tanpa drawing): bed, tanaman, musim, cuaca, toko, misi, skor.
+(function () {
+  'use strict';
+  var TC = window.TC || (window.TC = {});
 
-import {
-  CROPS, DAY_SECONDS, FERTILIZER_PRICE, GRID, PEST_CHANCE, SEASONS, SEASON_DAYS,
-  START_COINS, START_SEEDS, WEED_CHANCE,
-} from './config.js';
-import { chance, pick } from './random.js';
-
-export const EVENT_PLANT = 1;
-export const EVENT_WATER = 2;
-export const EVENT_HARVEST = 4;
-export const EVENT_COIN = 8;
-export const EVENT_QUEST = 16;
-export const EVENT_DAY = 32;
-export const EVENT_ERROR = 64;
-export const EVENT_HOE = 128;
-export const EVENT_FERTILIZER = 256;
-
-export const WEATHERS = [
-  { id: 'sunny', name: 'Cerah', icon: '☀️' },
-  { id: 'rain', name: 'Hujan', icon: '🌧️' },
-  { id: 'storm', name: 'Badai', icon: '⛈️' },
-];
-
-const QUEST_KINDS = ['harvest', 'water', 'plant', 'earn', 'weed'];
-
-export function cropById(id) {
-  return CROPS.find((crop) => crop.id === id);
-}
-
-function emptyPlot() {
-  return {
-    tilled: false, crop: null, growth: 0, watered: false, fertilized: false,
-    weed: false, pest: false, dryDays: 0, wiggle: 0,
-  };
-}
-
-function newQuest(random, day) {
-  const kind = QUEST_KINDS[Math.floor(random() * QUEST_KINDS.length)];
-  const crop = pick(random, CROPS);
-  const count = kind === 'earn' ? 60 + day * 5 : 3 + Math.floor(random() * 4);
-  const reward = kind === 'earn' ? 25 + day * 2 : 20 + count * 6;
-  const texts = {
-    harvest: `Panen ${count} ${crop.name}`,
-    water: `Siram ${count} bed`,
-    plant: `Tanam ${count} benih`,
-    earn: `Hasilkan ${count} koin dari panen`,
-    weed: `Cabut ${count} gulma`,
-  };
-  return { kind, crop: crop.id, target: count, progress: 0, reward, text: texts[kind], done: false };
-}
-
-export function createWorld(random) {
-  const plots = [];
-  for (let index = 0; index < GRID.cols * GRID.rows; index += 1) plots.push(emptyPlot());
-
-  const state = {
-    plots,
-    coins: START_COINS,
-    score: 0,
-    day: 1,
-    season: 0,
-    year: 1,
-    dayTime: 0,
-    dayLength: DAY_SECONDS,
-    weather: WEATHERS[0],
-    weatherTomorrow: WEATHERS[0],
-    seeds: { ...START_SEEDS },
-    harvest: {},
-    fertilizer: 2,
-    tool: 'water',
-    selectedCrop: 'wortel',
-    quest: null,
-    questsDone: 0,
-    totalHarvested: 0,
-    totalPlanted: 0,
-    totalWatered: 0,
-    message: '',
-    messageTime: 0,
-    elapsed: 0,
-    rainDrops: [],
-    gardener: { x: 420, y: 560, tx: 420, ty: 560, face: 1, walking: 0 },
-    butterflies: [],
-    birds: [],
-    seasonProgress: 0,
-  };
-
-  for (let index = 0; index < 3; index += 1) {
-    state.butterflies.push({ x: 100 + random() * 600, y: 120 + random() * 300, t: random() * 10, hue: pick(random, ['#f2a0c0', '#f2d54c', '#a0c8f2']) });
+  function makeBed(col, row) {
+    return {
+      col: col, row: row,
+      x: TC.BED_ORIGIN_X + col * (TC.BED_W + TC.BED_GAP_X),
+      y: TC.BED_ORIGIN_Y + row * (TC.BED_H + TC.BED_GAP_Y),
+      w: TC.BED_W, h: TC.BED_H,
+      tilled: false, crop: null, growth: 0, wet: false, dryDays: 0,
+      fertilized: false, weed: false, pest: false, wilted: false, dead: false
+    };
   }
 
-  function seasonOf(day) {
-    return Math.floor(((day - 1) % (SEASON_DAYS * 4)) / SEASON_DAYS);
-  }
-
-  function rollWeather() {
-    const season = SEASONS[state.season];
-    const roll = random();
-    if (roll < season.rain * 0.55) return WEATHERS[2];
-    if (roll < season.rain) return WEATHERS[1];
-    return WEATHERS[0];
-  }
-
-  function reset() {
-    for (const plot of plots) Object.assign(plot, emptyPlot());
-    state.coins = START_COINS;
-    state.score = 0;
-    state.day = 1;
-    state.season = 0;
-    state.year = 1;
-    state.dayTime = 0;
-    state.dayLength = DAY_SECONDS;
-    state.weather = WEATHERS[0];
-    state.weatherTomorrow = rollWeather();
-    state.seeds = { ...START_SEEDS };
-    state.harvest = {};
-    state.fertilizer = 2;
-    state.tool = 'water';
-    state.selectedCrop = 'wortel';
-    state.questsDone = 0;
-    state.totalHarvested = 0;
-    state.totalPlanted = 0;
-    state.totalWatered = 0;
-    state.message = '';
-    state.messageTime = 0;
-    state.elapsed = 0;
-    state.gardener.x = 420;
-    state.gardener.y = 560;
-    state.gardener.tx = 420;
-    state.gardener.ty = 560;
-    state.quest = newQuest(random, 1);
-  }
-
-  function say(text) {
-    state.message = text;
-    state.messageTime = 4;
-  }
-
-  function questProgress(kind, amount = 1) {
-    const quest = state.quest;
-    if (!quest || quest.done || quest.kind !== kind) return 0;
-    quest.progress = Math.min(quest.target, quest.progress + amount);
-    if (quest.progress >= quest.target) {
-      quest.done = true;
-      state.coins += quest.reward;
-      state.score += quest.reward * 2;
-      state.questsDone += 1;
-      say(`Misi selesai! +${quest.reward} koin 🎉`);
-      return EVENT_QUEST | EVENT_COIN;
+  function createWorld(seed) {
+    var rng = new TC.Random(seed);
+    var beds = [];
+    var r, c;
+    for (r = 0; r < TC.BED_ROWS; r++) {
+      for (c = 0; c < TC.BED_COLS; c++) beds.push(makeBed(c, r));
     }
-    return 0;
+    var world = {
+      rng: rng,
+      beds: beds,
+      day: 1,               // hari dalam musim (1..7)
+      seasonIndex: 0,       // 0 semi, 1 panas, 2 gugur, 3 dingin
+      totalDays: 1,
+      dayTime: 0,           // detik dalam hari ini (0..75)
+      weather: 'cerah',
+      coins: TC.START_COINS,
+      score: 0,
+      bestScore: 0,
+      seeds: { wortel: 2, tomat: 2, matahari: 0, jagung: 0, cabai: 0, stroberi: 0, labu: 0, melon: 0 },
+      fertilizer: 1,
+      harvest: { wortel: 0, tomat: 0, matahari: 0, jagung: 0, cabai: 0, stroberi: 0, labu: 0, melon: 0 },
+      gardener: { x: 640, y: 560, speed: 230, dir: 1, moving: false, walkPhase: 0 },
+      tool: 'cangkul',
+      selectedSeed: 'wortel',
+      missions: [],
+      missionProgress: {},
+      toasts: [],
+      stats: { planted: 0, watered: 0, harvested: 0, earned: 0, cleaned: 0 },
+      paused: false,
+      shopOpen: false,
+      helpOpen: false,
+      muted: false,
+      started: false,
+      particles: [],
+      floats: [],           // teks melayang (+koin, +skor)
+      events: []            // antrean bunyi: 'plant','water','harvest','coin','mission','error','click'
+    };
+    try { world.bestScore = parseInt(localStorage.getItem('tamanCeriaBest') || '0', 10) || 0; } catch (e) { world.bestScore = 0; }
+    rollWeather(world);
+    makeMissions(world);
+    return world;
   }
 
-  function plotAt(col, row) {
-    if (col < 0 || col >= GRID.cols || row < 0 || row >= GRID.rows) return null;
-    return plots[row * GRID.cols + col];
+  function seasonOf(world) { return TC.SEASONS[world.seasonIndex]; }
+  function cropOf(bed) { return bed.crop ? TC.CROP_BY_ID[bed.crop] : null; }
+  function stageOf(bed) {
+    if (!bed.crop) return -1;
+    if (bed.growth >= 1) return 3;
+    return Math.min(3, Math.floor(bed.growth * 4));
+  }
+  function isMature(bed) { return !!bed.crop && bed.growth >= 1 && !bed.wilted; }
+  function canPlantInSeason(cropId, world) {
+    return TC.CROP_BY_ID[cropId].seasons.indexOf(seasonOf(world).id) >= 0;
+  }
+  function bedAt(world, x, y) {
+    for (var i = 0; i < world.beds.length; i++) {
+      var b = world.beds[i];
+      if (x >= b.x && x <= b.x + b.w && y >= b.y && y <= b.y + b.h) return b;
+    }
+    return null;
   }
 
-  function plotIndex(col, row) {
-    return row * GRID.cols + col;
+  function toast(world, text, kind) {
+    world.toasts.push({ text: text, kind: kind || 'info', t: 0, life: 3.2 });
+    if (world.toasts.length > 4) world.toasts.shift();
+  }
+  function floatText(world, x, y, text, color) {
+    world.floats.push({ x: x, y: y, text: text, color: color || '#fff', t: 0, life: 1.4 });
+  }
+  function addScore(world, n) {
+    world.score += n;
+    if (world.score > world.bestScore) {
+      world.bestScore = world.score;
+      try { localStorage.setItem('tamanCeriaBest', String(world.bestScore)); } catch (e) {}
+    }
+  }
+  function emit(world, sound) { world.events.push(sound); }
+
+  // ---- cuaca ----
+  function rollWeather(world) {
+    var season = seasonOf(world);
+    var weights = {};
+    var k;
+    for (k in TC.WEATHER) weights[k] = TC.WEATHER[k].weight;
+    if (season.snow) { weights.salju = 45; weights.hujan = 5; weights.badai = 5; }
+    if (season.id === 'panas') { weights.hujan = 15; weights.cerah = 70; }
+    world.weather = world.rng.weighted(weights);
+    if (world.weather === 'hujan') {
+      world.beds.forEach(function (b) { if (b.tilled) { b.wet = true; b.dryDays = 0; } });
+    }
   }
 
-  /** Apply the current tool to one plot. Returns event flags. */
-  function useTool(col, row) {
-    const plot = plotAt(col, row);
-    if (!plot) return EVENT_ERROR;
-    const px = GRID.x + col * (GRID.plot + GRID.gap) + GRID.plot / 2;
-    const py = GRID.y + row * (GRID.plot + GRID.gap) + GRID.plot / 2;
-    state.gardener.tx = px;
-    state.gardener.ty = py + 62;
-    let events = 0;
-
-    if (state.tool === 'hoe') {
-      if (plot.weed) {
-        plot.weed = false;
-        events |= EVENT_HOE | questProgress('weed');
-        say('Gulma dicabut! 🌱');
-      } else if (plot.pest) {
-        plot.pest = false;
-        events |= EVENT_HOE;
-        say('Hama diusir! 🐛');
-      } else if (plot.crop) {
-        say('Tanaman masih tumbuh — pakai Panen kalau sudah matang.');
-        return EVENT_ERROR;
-      } else if (!plot.tilled) {
-        plot.tilled = true;
-        events |= EVENT_HOE;
-      } else {
-        say('Tanah sudah digali.');
-        return EVENT_ERROR;
-      }
-      return events;
+  // ---- misi harian ----
+  function makeMissions(world) {
+    var types = TC.MISSION_TYPES.slice();
+    // acak urutan lalu ambil 3
+    for (var i = types.length - 1; i > 0; i--) {
+      var j = Math.floor(world.rng.next() * (i + 1));
+      var tmp = types[i]; types[i] = types[j]; types[j] = tmp;
     }
-
-    if (state.tool === 'seed') {
-      const crop = cropById(state.selectedCrop);
-      if (!plot.tilled) {
-        say('Gali dulu tanahnya dengan Cangkul (1).');
-        return EVENT_ERROR;
+    world.missions = types.slice(0, 3).map(function (t) {
+      var n = world.rng.int(t.min, t.max);
+      return { kind: t.kind, text: t.text.replace('{n}', String(n)), target: n, done: false, claimed: false };
+    });
+    world.missionProgress = { plant: 0, water: 0, harvest: 0, earn: 0, weed: 0 };
+  }
+  function bumpMission(world, kind, n) {
+    world.missionProgress[kind] = (world.missionProgress[kind] || 0) + (n || 1);
+    world.missions.forEach(function (m) {
+      if (!m.done && m.kind === kind && world.missionProgress[kind] >= m.target) {
+        m.done = true;
+        world.coins += TC.MISSION_REWARD_COINS;
+        addScore(world, TC.MISSION_REWARD_SCORE);
+        toast(world, 'Misi selesai! +' + TC.MISSION_REWARD_COINS + ' koin, +' + TC.MISSION_REWARD_SCORE + ' skor', 'good');
+        emit(world, 'mission');
       }
-      if (plot.crop) {
-        say('Bed ini sudah ada tanamannya.');
-        return EVENT_ERROR;
-      }
-      if (!crop.seasons.includes(state.season)) {
-        say(`${crop.name} tidak bisa tumbuh di ${SEASONS[state.season].name}.`);
-        return EVENT_ERROR;
-      }
-      if ((state.seeds[crop.id] || 0) <= 0) {
-        say(`Benih ${crop.name} habis — beli di Toko (B).`);
-        return EVENT_ERROR;
-      }
-      state.seeds[crop.id] -= 1;
-      plot.crop = crop.id;
-      plot.growth = 0;
-      plot.watered = false;
-      plot.fertilized = false;
-      plot.dryDays = 0;
-      state.totalPlanted += 1;
-      events |= EVENT_PLANT | questProgress('plant');
-      return events;
-    }
-
-    if (state.tool === 'water') {
-      if (!plot.tilled) {
-        say('Tidak ada yang disiram di sini.');
-        return EVENT_ERROR;
-      }
-      if (plot.watered) {
-        say('Tanah ini sudah basah.');
-        return EVENT_ERROR;
-      }
-      plot.watered = true;
-      state.totalWatered += 1;
-      for (let i = 0; i < 10; i += 1) {
-        state.rainDrops.push({ x: px + (random() - 0.5) * 70, y: py - 30, vy: 260 + random() * 120, life: 0.5 });
-      }
-      events |= EVENT_WATER | questProgress('water');
-      return events;
-    }
-
-    if (state.tool === 'fertilizer') {
-      if (!plot.crop) {
-        say('Pupuk hanya untuk bed yang ada tanamannya.');
-        return EVENT_ERROR;
-      }
-      if (plot.fertilized) {
-        say('Bed ini sudah dipupuk.');
-        return EVENT_ERROR;
-      }
-      if (state.fertilizer <= 0) {
-        say('Pupuk habis — beli di Toko (B).');
-        return EVENT_ERROR;
-      }
-      state.fertilizer -= 1;
-      plot.fertilized = true;
-      plot.growth += 0.6;
-      events |= EVENT_FERTILIZER;
-      say('Pupuk diberikan — tanaman tumbuh lebih cepat! ✨');
-      return events;
-    }
-
-    if (state.tool === 'harvest') {
-      if (!plot.crop) {
-        say('Tidak ada yang dipanen di sini.');
-        return EVENT_ERROR;
-      }
-      const crop = cropById(plot.crop);
-      if (plot.growth < crop.grow) {
-        say(`${crop.name} belum matang — tunggu ${Math.ceil(crop.grow - plot.growth)} hari lagi.`);
-        return EVENT_ERROR;
-      }
-      state.harvest[crop.id] = (state.harvest[crop.id] || 0) + crop.yield;
-      state.totalHarvested += crop.yield;
-      state.score += crop.sell * crop.yield;
-      const harvestedCrop = crop.id;
-      Object.assign(plot, emptyPlot());
-      plot.tilled = true;
-      events |= EVENT_HARVEST;
-      if (state.quest && !state.quest.done && state.quest.kind === 'harvest' && state.quest.crop === harvestedCrop) {
-        events |= questProgress('harvest', crop.yield);
-      }
-      return events;
-    }
-    return EVENT_ERROR;
+    });
   }
 
-  function buySeed(cropId) {
-    const crop = cropById(cropId);
-    if (!crop) return EVENT_ERROR;
-    if (state.coins < crop.seed) {
-      say(`Koin tidak cukup untuk benih ${crop.name}.`);
-      return EVENT_ERROR;
-    }
-    state.coins -= crop.seed;
-    state.seeds[crop.id] = (state.seeds[crop.id] || 0) + 1;
-    return EVENT_COIN;
+  // ---- aksi alat ----
+  // Mengembalikan {ok, msg} untuk feedback.
+  function useTool(world, bed) {
+    if (!bed) return { ok: false };
+    var tool = world.tool;
+    if (tool === 'cangkul') return useHoe(world, bed);
+    if (tool === 'benih') return useSeed(world, bed);
+    if (tool === 'siram') return useWater(world, bed);
+    if (tool === 'pupuk') return useFertilizer(world, bed);
+    if (tool === 'panen') return useHarvest(world, bed);
+    return { ok: false };
   }
 
-  function buyFertilizer() {
-    if (state.coins < FERTILIZER_PRICE) {
-      say('Koin tidak cukup untuk pupuk.');
-      return EVENT_ERROR;
+  function useHoe(world, bed) {
+    if (bed.weed) {
+      bed.weed = false;
+      bumpMission(world, 'weed', 1);
+      world.stats.cleaned++;
+      emit(world, 'hoe');
+      return { ok: true, msg: 'Gulma dibersihkan!' };
     }
-    state.coins -= FERTILIZER_PRICE;
-    state.fertilizer += 1;
-    return EVENT_COIN;
+    if (bed.pest) {
+      bed.pest = false;
+      bumpMission(world, 'weed', 1);
+      world.stats.cleaned++;
+      emit(world, 'hoe');
+      return { ok: true, msg: 'Hama diusir!' };
+    }
+    if (bed.dead || bed.wilted) {
+      bed.crop = null; bed.growth = 0; bed.wilted = false; bed.dead = false; bed.dryDays = 0;
+      emit(world, 'hoe');
+      return { ok: true, msg: 'Tanaman layu dibersihkan.' };
+    }
+    if (!bed.tilled) {
+      bed.tilled = true; bed.wet = false;
+      emit(world, 'hoe');
+      return { ok: true, msg: 'Tanah dicangkul, siap ditanam.' };
+    }
+    return { ok: false, msg: 'Bed ini sudah dicangkul.' };
   }
 
-  function sellCrop(cropId) {
-    const crop = cropById(cropId);
-    const amount = state.harvest[cropId] || 0;
-    if (!crop || amount <= 0) return EVENT_ERROR;
-    const earned = amount * crop.sell;
-    state.harvest[cropId] = 0;
-    state.coins += earned;
-    state.score += earned;
-    say(`Terjual ${amount} ${crop.name}: +${earned} koin! 💰`);
-    return EVENT_COIN | questProgress('earn', earned);
+  function useSeed(world, bed) {
+    var crop = TC.CROP_BY_ID[world.selectedSeed];
+    if (!bed.tilled) return { ok: false, msg: 'Cangkul dulu bed-nya!' };
+    if (bed.crop) return { ok: false, msg: 'Bed ini sudah ada tanamannya.' };
+    if (bed.weed) return { ok: false, msg: 'Bersihkan gulma dulu!' };
+    if (!canPlantInSeason(crop.id, world)) {
+      emit(world, 'error');
+      return { ok: false, msg: crop.name + ' tidak tumbuh di ' + seasonOf(world).name + '!' };
+    }
+    if ((world.seeds[crop.id] || 0) <= 0) {
+      emit(world, 'error');
+      return { ok: false, msg: 'Benih ' + crop.name + ' habis, beli di toko (B).' };
+    }
+    world.seeds[crop.id]--;
+    bed.crop = crop.id; bed.growth = 0; bed.dryDays = 0; bed.wilted = false; bed.dead = false;
+    world.stats.planted++;
+    addScore(world, TC.SCORE_PLANT);
+    bumpMission(world, 'plant', 1);
+    emit(world, 'plant');
+    return { ok: true, msg: crop.name + ' ditanam!' };
   }
 
-  function sellAll() {
-    let earned = 0;
-    let count = 0;
-    for (const crop of CROPS) {
-      const amount = state.harvest[crop.id] || 0;
-      if (amount > 0) {
-        earned += amount * crop.sell;
-        count += amount;
-        state.harvest[crop.id] = 0;
-      }
-    }
-    if (count === 0) {
-      say('Tidak ada panen untuk dijual.');
-      return EVENT_ERROR;
-    }
-    state.coins += earned;
-    state.score += earned;
-    say(`Terjual ${count} panen: +${earned} koin! 💰`);
-    return EVENT_COIN | questProgress('earn', earned);
+  function useWater(world, bed) {
+    if (!bed.tilled) return { ok: false, msg: 'Cangkul dulu bed-nya!' };
+    if (bed.wet) return { ok: false, msg: 'Bed ini sudah basah.' };
+    bed.wet = true; bed.dryDays = 0;
+    if (bed.wilted) { bed.wilted = false; }
+    world.stats.watered++;
+    addScore(world, TC.SCORE_WATER);
+    bumpMission(world, 'water', 1);
+    emit(world, 'water');
+    spawnWaterParticles(world, bed);
+    return { ok: true, msg: 'Bed disiram.' };
   }
 
-  /** Grow everything one day forward, roll weather and weeds, hand out a new quest. */
-  function endDay() {
-    let events = EVENT_DAY;
-    const season = SEASONS[state.season];
-    const raining = state.weather.id !== 'sunny';
-    for (const plot of plots) {
-      if (!plot.crop) {
-        plot.watered = false;
-        continue;
-      }
-      const crop = cropById(plot.crop);
-      const wateredToday = plot.watered || raining;
-      if (wateredToday) {
-        const boost = plot.fertilized ? 1.4 : 1;
-        plot.growth = Math.min(crop.grow, plot.growth + season.growth * boost);
-        plot.dryDays = 0;
-      } else {
-        plot.dryDays += 1;
-        if (plot.dryDays >= 3) {
-          // A thirsty crop withers away.
-          Object.assign(plot, emptyPlot());
-          plot.tilled = true;
-          continue;
+  function useFertilizer(world, bed) {
+    if (!bed.crop) return { ok: false, msg: 'Tidak ada tanaman di bed ini.' };
+    if (bed.fertilized) return { ok: false, msg: 'Bed ini sudah dipupuk.' };
+    if (world.fertilizer <= 0) {
+      emit(world, 'error');
+      return { ok: false, msg: 'Pupuk habis, beli di toko (B).' };
+    }
+    world.fertilizer--;
+    bed.fertilized = true;
+    emit(world, 'fertilize');
+    return { ok: true, msg: 'Pupuk diberikan, tumbuh 40% lebih cepat!' };
+  }
+
+  function useHarvest(world, bed) {
+    if (!bed.crop) return { ok: false, msg: 'Tidak ada tanaman di bed ini.' };
+    if (!isMature(bed)) {
+      emit(world, 'error');
+      return { ok: false, msg: 'Belum matang, sabar ya!' };
+    }
+    var crop = cropOf(bed);
+    world.harvest[crop.id] = (world.harvest[crop.id] || 0) + crop.yield;
+    addScore(world, TC.SCORE_HARVEST * crop.yield);
+    world.stats.harvested++;
+    bumpMission(world, 'harvest', 1);
+    floatText(world, bed.x + bed.w / 2, bed.y, '+' + crop.yield + ' ' + crop.name, '#ffe14d');
+    bed.crop = null; bed.growth = 0; bed.fertilized = false; bed.wilted = false; bed.dryDays = 0;
+    emit(world, 'harvest');
+    return { ok: true, msg: 'Panen ' + crop.name + ' x' + crop.yield + '!' };
+  }
+
+  function spawnWaterParticles(world, bed) {
+    for (var i = 0; i < 14; i++) {
+      world.particles.push({
+        kind: 'water', x: bed.x + world.rng.float(10, bed.w - 10), y: bed.y + world.rng.float(4, 18),
+        vx: world.rng.float(-14, 14), vy: world.rng.float(40, 90), t: 0, life: world.rng.float(0.4, 0.8)
+      });
+    }
+  }
+
+  // ---- toko ----
+  function buySeed(world, cropId) {
+    var crop = TC.CROP_BY_ID[cropId];
+    if (world.coins < crop.seed) { emit(world, 'error'); return { ok: false, msg: 'Koin tidak cukup!' }; }
+    world.coins -= crop.seed;
+    world.seeds[cropId] = (world.seeds[cropId] || 0) + 1;
+    emit(world, 'coin');
+    return { ok: true, msg: 'Beli benih ' + crop.name + '.' };
+  }
+  function buyFertilizer(world) {
+    if (world.coins < TC.FERTILIZER_PRICE) { emit(world, 'error'); return { ok: false, msg: 'Koin tidak cukup!' }; }
+    world.coins -= TC.FERTILIZER_PRICE;
+    world.fertilizer++;
+    emit(world, 'coin');
+    return { ok: true, msg: 'Beli 1 pupuk.' };
+  }
+  function sellCrop(world, cropId, all) {
+    var n = world.harvest[cropId] || 0;
+    if (n <= 0) return { ok: false, msg: 'Tidak ada ' + TC.CROP_BY_ID[cropId].name + ' untuk dijual.' };
+    var amount = all ? n : 1;
+    var gain = amount * TC.CROP_BY_ID[cropId].sell;
+    world.harvest[cropId] -= amount;
+    world.coins += gain;
+    world.stats.earned += gain;
+    bumpMission(world, 'earn', gain);
+    floatText(world, 640, 120, '+' + gain + ' koin', '#ffd94d');
+    emit(world, 'coin');
+    return { ok: true, msg: 'Jual ' + amount + ' ' + TC.CROP_BY_ID[cropId].name + ' (+' + gain + ' koin).' };
+  }
+  function sellAll(world) {
+    var total = 0, count = 0;
+    TC.CROPS.forEach(function (c) {
+      var n = world.harvest[c.id] || 0;
+      if (n > 0) { total += n * c.sell; count += n; world.harvest[c.id] = 0; }
+    });
+    if (count === 0) return { ok: false, msg: 'Tidak ada panen untuk dijual.' };
+    world.coins += total;
+    world.stats.earned += total;
+    bumpMission(world, 'earn', total);
+    floatText(world, 640, 120, '+' + total + ' koin', '#ffd94d');
+    emit(world, 'coin');
+    return { ok: true, msg: 'Jual semua panen: +' + total + ' koin!' };
+  }
+
+  // ---- pergantian hari ----
+  function advanceDay(world) {
+    world.dayTime = 0;
+    world.totalDays++;
+    world.day++;
+    if (world.day > TC.DAYS_PER_SEASON) {
+      world.day = 1;
+      world.seasonIndex = (world.seasonIndex + 1) % TC.SEASONS.length;
+      toast(world, seasonOf(world).name + ' tiba!', 'good');
+    }
+    // Pertumbuhan + kekeringan + gulma/hama + badai.
+    world.beds.forEach(function (b) {
+      if (b.crop && !b.dead) {
+        if (b.wet) {
+          var rate = seasonOf(world).growth * (b.fertilized ? TC.FERTILIZER_BOOST : 1);
+          if (!b.wilted && !b.pest) b.growth = Math.min(1, b.growth + rate / TC.CROP_BY_ID[b.crop].days);
+          b.dryDays = 0;
+        } else {
+          b.dryDays++;
+          if (b.dryDays >= TC.WILT_DRY_DAYS && !b.wilted) {
+            b.wilted = true;
+            toast(world, 'Tanaman di bed layu karena kering!', 'bad');
+          }
         }
+        if (b.wilted && b.dryDays >= TC.WILT_DRY_DAYS + 2) { b.dead = true; }
       }
-      plot.watered = false;
-      plot.fertilized = false;
-      if (!plot.weed && chance(random, WEED_CHANCE)) plot.weed = true;
-      if (!plot.pest && chance(random, PEST_CHANCE)) plot.pest = true;
+      b.wet = false; // tanah mengering tiap hari baru
+      if (world.rng.chance(TC.WEED_CHANCE_PER_DAY) && !b.weed && !b.crop) b.weed = true;
+      if (b.crop && world.rng.chance(TC.PEST_CHANCE_PER_DAY) && !b.pest) b.pest = true;
+    });
+    if (world.weather === 'badai') {
+      world.beds.forEach(function (b) {
+        if (b.crop && world.rng.chance(TC.STORM_DAMAGE_CHANCE)) {
+          b.growth = Math.max(0, b.growth - 0.35);
+          toast(world, 'Badai merusak tanaman!', 'bad');
+        }
+      });
     }
-    if (state.weather.id === 'storm') {
-      const grown = plots.filter((plot) => plot.crop);
-      if (grown.length > 0 && chance(random, 0.5)) {
-        const victim = pick(random, grown);
-        victim.crop = null;
-        victim.growth = 0;
-        say('Badai merusak satu tanaman! ⛈️');
-      }
-    }
-    state.day += 1;
-    state.season = seasonOf(state.day);
-    if ((state.day - 1) % (SEASON_DAYS * 4) === 0 && state.day > 1) {
-      state.year += 1;
-      say(`Tahun ${state.year} dimulai! 🌸`);
-    }
-    state.weather = state.weatherTomorrow;
-    state.weatherTomorrow = rollWeather();
-    state.dayTime = 0;
-    state.quest = newQuest(random, state.day);
-    state.seasonProgress = ((state.day - 1) % SEASON_DAYS) / SEASON_DAYS;
-    return events;
+    rollWeather(world);
+    if (world.weather === 'hujan') toast(world, 'Hujan turun — semua bed tersiram!', 'good');
+    if (world.weather === 'badai') toast(world, 'Badai datang! Lindungi tanamanmu.', 'bad');
+    makeMissions(world);
   }
 
-  function step(dt) {
-    let events = 0;
-    state.elapsed += dt;
-    state.dayTime += dt;
-    if (state.messageTime > 0) state.messageTime = Math.max(0, state.messageTime - dt);
-    if (state.dayTime >= state.dayLength) events |= endDay();
+  // ---- update per frame ----
+  function update(world, dt, keys) {
+    // Toast & teks melayang selalu jalan.
+    world.toasts.forEach(function (t) { t.t += dt; });
+    world.toasts = world.toasts.filter(function (t) { return t.t < t.life; });
+    world.floats.forEach(function (f) { f.t += dt; f.y -= 28 * dt; });
+    world.floats = world.floats.filter(function (f) { return f.t < f.life; });
+    world.particles.forEach(function (p) { p.t += dt; p.x += p.vx * dt; p.y += p.vy * dt; });
+    world.particles = world.particles.filter(function (p) { return p.t < p.life; });
+    if (world.paused || world.shopOpen || world.helpOpen) return;
 
-    // Gardener walks toward the clicked plot.
-    const gardener = state.gardener;
-    const dx = gardener.tx - gardener.x;
-    const dy = gardener.ty - gardener.y;
-    const dist = Math.hypot(dx, dy);
-    if (dist > 4) {
-      const speed = 260;
-      gardener.x += (dx / dist) * speed * dt;
-      gardener.y += (dy / dist) * speed * dt;
-      gardener.face = dx < -2 ? -1 : dx > 2 ? 1 : gardener.face;
-      gardener.walking += dt * 12;
+    // Gerak tukang kebun.
+    var g = world.gardener;
+    var mx = (keys.right ? 1 : 0) - (keys.left ? 1 : 0);
+    var my = (keys.down ? 1 : 0) - (keys.up ? 1 : 0);
+    if (mx !== 0 || my !== 0) {
+      var len = Math.sqrt(mx * mx + my * my);
+      g.x += (mx / len) * g.speed * dt;
+      g.y += (my / len) * g.speed * dt;
+      g.dir = mx !== 0 ? mx : g.dir;
+      g.moving = true;
+      g.walkPhase += dt * 10;
     } else {
-      gardener.walking = 0;
+      g.moving = false;
     }
+    g.x = Math.max(30, Math.min(TC.CANVAS_W - 30, g.x));
+    g.y = Math.max(96, Math.min(TC.CANVAS_H - 40, g.y));
 
-    // Butterflies drift; birds cross the sky now and then.
-    for (const fly of state.butterflies) {
-      fly.t += dt;
-      fly.x += Math.sin(fly.t * 0.7) * 22 * dt;
-      fly.y += Math.cos(fly.t * 1.1) * 14 * dt;
-      if (fly.x < 40) fly.x = 760;
-      if (fly.x > 780) fly.x = 60;
-    }
-    if (state.birds.length < 2 && chance(random, dt * 0.05)) {
-      state.birds.push({ x: -40, y: 40 + random() * 60, speed: 60 + random() * 40 });
-    }
-    for (let i = state.birds.length - 1; i >= 0; i -= 1) {
-      state.birds[i].x += state.birds[i].speed * dt;
-      if (state.birds[i].x > 1280 + 60) state.birds.splice(i, 1);
-    }
-    for (let i = state.rainDrops.length - 1; i >= 0; i -= 1) {
-      const drop = state.rainDrops[i];
-      drop.y += drop.vy * dt;
-      drop.life -= dt;
-      if (drop.life <= 0) state.rainDrops.splice(i, 1);
-    }
-    for (const plot of plots) plot.wiggle += dt;
-    return events;
+    // Jam hari.
+    world.dayTime += dt;
+    if (world.dayTime >= TC.DAY_SECONDS) advanceDay(world);
   }
 
-  reset();
-  return {
-    state, reset, step, useTool, plotAt, plotIndex, buySeed, buyFertilizer,
-    sellCrop, sellAll, endDay, say, seasonOf, cropById,
-  };
-}
+  TC.createWorld = createWorld;
+  TC.seasonOf = seasonOf;
+  TC.cropOf = cropOf;
+  TC.stageOf = stageOf;
+  TC.isMature = isMature;
+  TC.canPlantInSeason = canPlantInSeason;
+  TC.bedAt = bedAt;
+  TC.toast = toast;
+  TC.floatText = floatText;
+  TC.addScore = addScore;
+  TC.useTool = useTool;
+  TC.buySeed = buySeed;
+  TC.buyFertilizer = buyFertilizer;
+  TC.sellCrop = sellCrop;
+  TC.sellAll = sellAll;
+  TC.advanceDay = advanceDay;
+  TC.update = update;
+  TC.rollWeather = rollWeather;
+  window.TC = TC;
+})();

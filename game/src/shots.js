@@ -1,173 +1,101 @@
-// The screenshot scenes behind ?shot=cover|shop|season|harvest. Each one stages a
-// real garden state directly (tilled beds, crops at several growth stages, watered
-// soil, weeds, pests, inventory and a quest), so the frame is what a real game looks
-// like after genuine play, and the same seed always gives the same frame.
+// Taman Ceria — shots.js
+// Penyiapan adegan deterministik untuk screenshot: bed multi-tahap, watering can,
+// inventaris, kalender musim, toko, dan panen. Dipakai via ?shot=N di URL.
+(function () {
+  'use strict';
+  var TC = window.TC || (window.TC = {});
 
-import { SCREEN_PLAY, SCREEN_SHOP } from './render.js';
-
-function setPlot(state, col, row, patch) {
-  const plot = state.plots[row * 7 + col];
-  Object.assign(plot, {
-    tilled: true, crop: null, growth: 0, watered: false, fertilized: false,
-    weed: false, pest: false, dryDays: 0,
-  }, patch);
-}
-
-function stageGarden(state, plan) {
-  for (const [col, row, cropId, growth, extra] of plan) {
-    setPlot(state, col, row, { crop: cropId, growth, ...(extra || {}) });
-  }
-}
-
-function baseState(world, day, season, weatherId, coins, score) {
-  const state = world.state;
-  world.reset();
-  state.day = day;
-  state.season = season;
-  state.weather = { id: weatherId, name: weatherId === 'rain' ? 'Hujan' : weatherId === 'storm' ? 'Badai' : 'Cerah', icon: weatherId === 'rain' ? '🌧️' : weatherId === 'storm' ? '⛈️' : '☀️' };
-  state.coins = coins;
-  state.score = score;
-  state.seasonProgress = ((day - 1) % 7) / 7;
-  return state;
-}
-
-export function stageShot(name, world) {
-  const state = world.state;
-  if (name === 'shop') {
-    baseState(world, 3, 0, 'sunny', 210, 120);
-    stageGarden(state, [
-      [0, 0, 'wortel', 0.4, { watered: true }],
-      [1, 0, 'tomat', 1.2, { watered: true }],
-      [2, 0, 'bunga', 2.1, {}],
-      [0, 1, 'wortel', 2, { watered: true }],
-      [1, 1, 'jagung', 1.0, {}],
-      [3, 1, 'tomat', 3, { watered: true }],
-    ]);
-    setPlot(state, 4, 0, { tilled: true });
-    setPlot(state, 5, 0, { tilled: true });
-    state.seeds = { wortel: 4, tomat: 3, bunga: 2, jagung: 1, cabai: 0, stroberi: 1, labu: 0, melon: 0 };
-    state.harvest = { wortel: 3, tomat: 2 };
-    state.fertilizer = 3;
-    state.tool = 'water';
-    state.gardener.x = 300;
-    state.gardener.y = 480;
-    state.gardener.tx = 300;
-    state.gardener.ty = 480;
-    return { screen: SCREEN_SHOP, best: 120 };
+  // Tanam pola acak tahap tumbuh di semua bed untuk tampilan kebun yang hidup.
+  function fillGarden(world, stagePlan) {
+    var cropIds = ['wortel', 'tomat', 'matahari', 'jagung', 'cabai', 'stroberi', 'labu', 'melon'];
+    world.beds.forEach(function (bed, i) {
+      bed.tilled = true;
+      bed.wet = i % 3 !== 0;
+      var plan = stagePlan[i % stagePlan.length];
+      if (plan.crop) {
+        bed.crop = plan.crop;
+        bed.growth = plan.growth;
+        bed.fertilized = i % 5 === 0;
+      }
+      if (i % 9 === 4) bed.weed = true;
+    });
+    // Pastikan semua 8 tanaman tampil.
+    cropIds.forEach(function (id, k) {
+      var bed = world.beds[k * 3];
+      bed.crop = id;
+      bed.growth = [0.15, 0.4, 0.65, 1.0][k % 4];
+      bed.tilled = true;
+    });
   }
 
-  if (name === 'season') {
-    baseState(world, 16, 2, 'rain', 180, 480);
-    stageGarden(state, [
-      [0, 0, 'labu', 5, { watered: true }],
-      [1, 0, 'labu', 3.2, { watered: true }],
-      [2, 0, 'cabai', 4, { watered: true }],
-      [3, 0, 'cabai', 2.4, {}],
-      [4, 0, 'tomat', 3, { watered: true }],
-      [0, 1, 'labu', 1.1, {}],
-      [1, 1, 'cabai', 1.6, { watered: true }],
-      [2, 1, 'tomat', 2.2, {}],
-      [3, 1, 'wortel', 2, { watered: true }],
-      [5, 1, 'labu', 5, { watered: true, weed: true }],
-      [0, 2, 'wortel', 0.5, {}],
-      [2, 2, 'cabai', 4, { watered: true }],
-      [4, 2, 'labu', 4.4, { pest: true }],
-    ]);
-    setPlot(state, 6, 0, { tilled: true });
-    setPlot(state, 6, 3, { tilled: true });
-    state.seeds = { wortel: 6, tomat: 2, bunga: 0, jagung: 0, cabai: 3, stroberi: 0, labu: 4, melon: 0 };
-    state.harvest = { labu: 2, cabai: 5, tomat: 1 };
-    state.fertilizer = 1;
-    state.tool = 'hoe';
-    state.quest.text = 'Panen 4 Labu';
-    state.quest.progress = 2;
-    state.quest.target = 4;
-    state.gardener.x = 520;
-    state.gardener.y = 430;
-    state.gardener.tx = 520;
-    state.gardener.ty = 430;
-    return { screen: SCREEN_PLAY, best: 480 };
+  function applyShot(world, n) {
+    world.started = true;
+    world.paused = false;
+    world.helpOpen = false;
+    world.shopOpen = false;
+    world.coins = 128;
+    world.score = 340;
+    world.seeds = { wortel: 5, tomat: 3, matahari: 2, jagung: 4, cabai: 1, stroberi: 2, labu: 0, melon: 1 };
+    world.fertilizer = 3;
+    world.harvest = { wortel: 4, tomat: 2, matahari: 1, jagung: 0, cabai: 3, stroberi: 5, labu: 0, melon: 0 };
+    if (n === 1) {
+      // COVER: kebun multi-tahap + watering can di tangan + inventaris + kalender.
+      world.tool = 'siram';
+      world.selectedSeed = 'tomat';
+      world.seasonIndex = 0; world.day = 3; world.dayTime = 34;
+      world.weather = 'cerah';
+      world.gardener.x = 640; world.gardener.y = 545;
+      fillGarden(world, [
+        { crop: 'wortel', growth: 0.15 }, { crop: 'tomat', growth: 0.45 },
+        { crop: 'matahari', growth: 0.7 }, { crop: 'jagung', growth: 1.0 },
+        { crop: 'stroberi', growth: 0.3 }, { crop: 'cabai', growth: 1.0 }
+      ]);
+      world.beds[2].pest = true;
+      TC.toast(world, 'Selamat datang di Taman Ceria!', 'good');
+    } else if (n === 2) {
+      // TOKO: panel toko terbuka di atas kebun.
+      world.tool = 'cangkul';
+      world.seasonIndex = 1; world.day = 5; world.dayTime = 52;
+      world.weather = 'cerah';
+      world.gardener.x = 300; world.gardener.y = 545;
+      world.shopOpen = true;
+      fillGarden(world, [
+        { crop: 'melon', growth: 0.8 }, { crop: 'cabai', growth: 0.5 },
+        { crop: 'jagung', growth: 1.0 }, { crop: 'tomat', growth: 0.35 }
+      ]);
+    } else if (n === 3) {
+      // MUSIM: musim gugur + hujan, labu & jagung, kalender gugur.
+      world.tool = 'benih';
+      world.selectedSeed = 'labu';
+      world.seasonIndex = 2; world.day = 6; world.dayTime = 20;
+      world.weather = 'hujan';
+      world.gardener.x = 760; world.gardener.y = 540;
+      fillGarden(world, [
+        { crop: 'labu', growth: 0.9 }, { crop: 'jagung', growth: 1.0 },
+        { crop: 'tomat', growth: 0.55 }, { crop: 'wortel', growth: 0.25 }
+      ]);
+      world.beds.forEach(function (b) { if (b.tilled) b.wet = true; });
+      TC.toast(world, 'Hujan turun — semua bed tersiram!', 'good');
+    } else if (n === 4) {
+      // PANEN: tanaman matang siap panen + misi selesai + skor tinggi.
+      world.tool = 'panen';
+      world.selectedSeed = 'melon';
+      world.seasonIndex = 1; world.day = 2; world.dayTime = 60;
+      world.weather = 'cerah';
+      world.score = 860;
+      world.gardener.x = 900; world.gardener.y = 545;
+      fillGarden(world, [
+        { crop: 'melon', growth: 1.0 }, { crop: 'cabai', growth: 1.0 },
+        { crop: 'stroberi', growth: 1.0 }, { crop: 'jagung', growth: 0.7 }
+      ]);
+      world.missions.forEach(function (m) { m.done = true; });
+      world.missionProgress = { plant: 6, water: 10, harvest: 6, earn: 120, weed: 4 };
+      TC.toast(world, 'Misi selesai! +25 koin, +60 skor', 'good');
+      TC.floatText(world, 700, 200, '+55 koin', '#ffd94d');
+    }
+    return world;
   }
 
-  if (name === 'harvest') {
-    baseState(world, 12, 1, 'sunny', 320, 640);
-    stageGarden(state, [
-      [0, 0, 'melon', 6, { watered: true }],
-      [1, 0, 'jagung', 4, { watered: true }],
-      [2, 0, 'jagung', 4, {}],
-      [3, 0, 'stroberi', 4, { watered: true }],
-      [4, 0, 'stroberi', 4, {}],
-      [5, 0, 'tomat', 3, { watered: true }],
-      [6, 0, 'wortel', 2, {}],
-      [0, 1, 'tomat', 3, { watered: true }],
-      [1, 1, 'melon', 4.2, {}],
-      [2, 1, 'cabai', 4, { watered: true }],
-      [3, 1, 'bunga', 3, {}],
-      [4, 1, 'wortel', 2, { watered: true }],
-      [5, 1, 'jagung', 2.8, { fertilized: true }],
-      [0, 2, 'bunga', 1.4, {}],
-      [2, 2, 'wortel', 2, { watered: true }],
-      [3, 2, 'tomat', 1.8, {}],
-    ]);
-    setPlot(state, 6, 2, { tilled: true, watered: true });
-    state.seeds = { wortel: 8, tomat: 5, bunga: 4, jagung: 3, cabai: 2, stroberi: 2, labu: 0, melon: 1 };
-    state.harvest = { wortel: 6, tomat: 4, jagung: 4, stroberi: 3, melon: 1 };
-    state.fertilizer = 4;
-    state.tool = 'harvest';
-    state.quest.done = true;
-    state.quest.progress = state.quest.target;
-    state.questsDone = 5;
-    state.totalHarvested = 28;
-    state.gardener.x = 360;
-    state.gardener.y = 500;
-    state.gardener.tx = 360;
-    state.gardener.ty = 500;
-    return { screen: SCREEN_PLAY, best: 640 };
-  }
-
-  // Cover (default): a busy summer garden, watering can in hand, beds at every stage.
-  baseState(world, 9, 1, 'sunny', 145, 320);
-  stageGarden(state, [
-    [0, 0, 'wortel', 0.4, { watered: true }],
-    [1, 0, 'wortel', 2, { watered: true }],
-    [2, 0, 'tomat', 1.2, {}],
-    [3, 0, 'tomat', 3, { watered: true }],
-    [4, 0, 'jagung', 1.6, { watered: true }],
-    [5, 0, 'jagung', 4, {}],
-    [6, 0, 'melon', 2.4, { watered: true }],
-    [0, 1, 'bunga', 1.0, {}],
-    [1, 1, 'bunga', 3, { watered: true }],
-    [2, 1, 'stroberi', 2.2, { watered: true }],
-    [3, 1, 'stroberi', 4, {}],
-    [4, 1, 'cabai', 1.8, { fertilized: true }],
-    [5, 1, 'cabai', 4, { watered: true }],
-    [6, 1, 'wortel', 0.8, { weed: true }],
-    [0, 2, 'wortel', 2, { watered: true }],
-    [1, 2, 'tomat', 2.1, {}],
-    [2, 2, 'jagung', 0.6, { pest: true }],
-    [4, 2, 'melon', 5.1, { watered: true }],
-    [0, 3, 'bunga', 0.5, {}],
-    [3, 3, 'wortel', 1.3, { watered: true }],
-  ]);
-  setPlot(state, 3, 2, { tilled: true, watered: true });
-  setPlot(state, 5, 2, { tilled: true });
-  setPlot(state, 6, 3, { tilled: true });
-  state.seeds = { wortel: 5, tomat: 4, bunga: 3, jagung: 2, cabai: 2, stroberi: 1, labu: 0, melon: 1 };
-  state.harvest = { wortel: 4, tomat: 2, bunga: 1 };
-  state.fertilizer = 2;
-  state.tool = 'water';
-  state.selectedCrop = 'tomat';
-  state.quest.text = 'Siram 5 bed';
-  state.quest.progress = 3;
-  state.quest.target = 5;
-  state.totalHarvested = 12;
-  state.gardener.x = 330;
-  state.gardener.y = 470;
-  state.gardener.tx = 330;
-  state.gardener.ty = 470;
-  return { screen: SCREEN_PLAY, best: 320 };
-}
-
-export function shotTitle(name) {
-  return name === 'shop' || name === 'season' || name === 'harvest' ? name : 'cover';
-}
+  TC.applyShot = applyShot;
+  window.TC = TC;
+})();

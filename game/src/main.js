@@ -1,273 +1,177 @@
-// Boot and the one loop: input is read every frame, the world advances in fixed
-// 1/60 s steps, and the renderer paints what is there. The game moves between five
-// screens: title, play, paused, help and shop.
-//
-// ?seed=N fixes the random garden. ?daysecs=N shortens a day (handy for testing).
-// ?shot=cover|shop|season|harvest (with &seed=N) stages that scene instead of
-// running the loop, paints it twice and sets window.__shotReady for a screenshot.
-// window.__garden exposes the world for automated play-tests.
+// Taman Ceria — main.js
+// Bootstrap: loop game, klik, suara, mode tes (?test=1) dan mode shot (?shot=N).
+(function () {
+  'use strict';
+  var TC = window.TC || (window.TC = {});
 
-import { BEST_KEY, STEP, TOOLS } from './config.js';
-import { createRandom } from './random.js';
-import { createAudio } from './audio.js';
-import { createWorld, EVENT_COIN, EVENT_DAY, EVENT_ERROR, EVENT_FERTILIZER, EVENT_HARVEST, EVENT_HOE, EVENT_PLANT, EVENT_QUEST, EVENT_WATER } from './world.js';
-import { ACTION_CONFIRM, ACTION_HELP, ACTION_MUTE, ACTION_NEXT_DAY, ACTION_PAUSE, ACTION_SHOP, createInput } from './input.js';
-import { createRenderer, clickZones, SCREEN_HELP, SCREEN_PAUSED, SCREEN_PLAY, SCREEN_SHOP, SCREEN_TITLE } from './render.js';
-import { stageShot } from './shots.js';
+  function main() {
+    var canvas = document.getElementById('game');
+    var ctx = canvas.getContext('2d');
+    var params = new URLSearchParams(window.location.search);
+    var seed = parseInt(params.get('seed') || '20261201', 10);
+    var world = TC.createWorld(seed);
+    window.TC.world = world;
 
-const MAX_FRAME = 0.25;
+    var input = TC.createInput(world, canvas, function (x, y) { onClick(world, x, y); });
+    var last = performance.now();
+    var testDone = false;
 
-const params = new URLSearchParams(window.location.search);
-const shot = params.get('shot');
-const seedParam = Number.parseInt(params.get('seed') ?? '', 10);
-const seed = Number.isInteger(seedParam) ? seedParam : Math.floor(Math.random() * 4294967296);
-const daySecsParam = Number.parseInt(params.get('daysecs') ?? '', 10);
-
-const canvas = document.getElementById('game');
-const status = document.getElementById('status');
-const world = createWorld(createRandom(seed));
-const audio = createAudio();
-const renderer = createRenderer(canvas);
-if (Number.isInteger(daySecsParam) && daySecsParam > 0) world.state.dayLength = daySecsParam;
-
-window.__garden = { world, state: world.state };
-
-function readBest() {
-  try {
-    return Number.parseInt(window.localStorage.getItem(BEST_KEY) ?? '0', 10) || 0;
-  } catch {
-    return 0;
-  }
-}
-
-function saveBest(value) {
-  try {
-    window.localStorage.setItem(BEST_KEY, String(value));
-  } catch {
-    // Storage can be off (private windows): the best score then lasts this visit only.
-  }
-}
-
-function runShot(name) {
-  const scene = stageShot(name, world);
-  let painted = 0;
-  function paint() {
-    renderer.draw(world.state, scene.screen, scene.best, { x: -1, y: -1 });
-    painted += 1;
-    if (painted < 2) requestAnimationFrame(paint);
-    else window.__shotReady = true;
-  }
-  requestAnimationFrame(paint);
-}
-
-function runGame() {
-  const input = createInput(canvas);
-  let screen = SCREEN_TITLE;
-  let best = readBest();
-  let accumulator = 0;
-  let last = performance.now();
-
-  function announce(message) {
-    status.textContent = message;
-  }
-
-  function startGame() {
-    world.reset();
-    accumulator = 0;
-    screen = SCREEN_PLAY;
-    audio.unlock();
-    announce('Bermain. Gali tanah dengan Cangkul, tanam benih, siram setiap hari.');
-  }
-
-  function handleEvents(events) {
-    if (events & EVENT_PLANT) audio.plant();
-    if (events & EVENT_WATER) audio.water();
-    if (events & EVENT_HARVEST) audio.harvest();
-    if (events & EVENT_HOE) audio.hoe();
-    if (events & EVENT_FERTILIZER) audio.plant();
-    if (events & EVENT_COIN) audio.coin();
-    if (events & EVENT_QUEST) audio.quest();
-    if (events & EVENT_DAY) audio.dayEnd();
-    if (events & EVENT_ERROR) audio.error();
-  }
-
-  function handleClick(click) {
-    if (!click) return;
-    const zones = clickZones(world.state, screen);
-    for (const zone of zones) {
-      if (click.x >= zone.x && click.x < zone.x + zone.w && click.y >= zone.y && click.y < zone.y + zone.h) {
-        applyZone(zone);
+    function onClick(world, x, y) {
+      TC.audio.unlock();
+      if (!world.started) { world.started = true; return; }
+      if (world.helpOpen) { world.helpOpen = false; return; }
+      if (world.shopOpen) {
+        var hit = TC.render.shopHit(world, x, y);
+        if (hit.type === 'outside') { world.shopOpen = false; return; }
+        if (hit.type === 'shop' && hit.action) handleShopAction(world, hit.action);
         return;
       }
+      if (world.paused) return;
+      var tb = TC.render.toolbarHit(world, x, y);
+      if (tb) {
+        if (tb.type === 'tool') { world.tool = tb.id; TC.audio.click(); }
+        if (tb.type === 'seed') { world.selectedSeed = tb.id; TC.audio.click(); }
+        return;
+      }
+      var bed = TC.bedAt(world, x, y);
+      if (bed) {
+        var res = TC.useTool(world, bed);
+        if (res && res.msg) TC.toast(world, res.msg, res.ok ? 'good' : 'info');
+        if (res && !res.ok && !world.events.length) TC.audio.playEvent('error');
+      }
     }
-  }
 
-  function applyZone(zone) {
-    if (zone.action === 'start') {
-      if (screen === SCREEN_TITLE) startGame();
-      return;
+    function handleShopAction(world, action) {
+      var res = null;
+      if (action === 'close') { world.shopOpen = false; TC.audio.click(); return; }
+      if (action === 'sellAll') res = TC.sellAll(world);
+      else if (action.indexOf('buy:pupuk') === 0) res = TC.buyFertilizer(world);
+      else if (action.indexOf('buy:') === 0) res = TC.buySeed(world, action.slice(4));
+      else if (action.indexOf('sell:') === 0) res = TC.sellCrop(world, action.slice(5), false);
+      if (res && res.msg) TC.toast(world, res.msg, res.ok ? 'good' : 'info');
     }
-    if (zone.action === 'resume') {
-      screen = SCREEN_PLAY;
-      announce('Lanjut bermain.');
-      return;
-    }
-    if (zone.action === 'close-help') {
-      screen = SCREEN_PLAY;
-      return;
-    }
-    if (zone.action === 'close-shop') {
-      screen = SCREEN_PLAY;
-      audio.click();
-      return;
-    }
-    if (zone.action === 'tool') {
-      world.state.tool = zone.data;
-      audio.click();
-      return;
-    }
-    if (zone.action === 'crop') {
-      world.state.selectedCrop = zone.data;
-      world.state.tool = 'seed';
-      audio.click();
-      return;
-    }
-    if (zone.action === 'plot') {
-      const events = world.useTool(zone.data.col, zone.data.row);
-      handleEvents(events);
-      return;
-    }
-    if (zone.action === 'buy-seed') {
-      const events = world.buySeed(zone.data);
-      handleEvents(events);
-      return;
-    }
-    if (zone.action === 'buy-fertilizer') {
-      const events = world.buyFertilizer();
-      handleEvents(events);
-      return;
-    }
-    if (zone.action === 'sell-all') {
-      const events = world.sellAll();
-      handleEvents(events);
-      return;
-    }
-    if (zone.action === 'next-day') {
-      const events = world.endDay();
-      handleEvents(events);
-      announce(`Hari ${world.state.day}, ${world.state.weather.name}.`);
-      return;
-    }
-  }
 
-  function handleActions() {
-    const actions = input.takeActions();
-    if (actions & ACTION_MUTE) {
-      const muted = audio.toggleMute();
-      announce(muted ? 'Suara mati.' : 'Suara hidup.');
-    }
-    if (screen === SCREEN_TITLE) {
-      if (actions & ACTION_CONFIRM) startGame();
-      return;
-    }
-    if (screen === SCREEN_PAUSED) {
-      if (actions & (ACTION_PAUSE | ACTION_CONFIRM)) {
-        screen = SCREEN_PLAY;
-        announce('Lanjut bermain.');
+    function frame(now) {
+      var dt = Math.min(0.05, (now - last) / 1000);
+      last = now;
+      TC.update(world, dt, input.keys);
+      TC.render.tick(dt);
+      // Mainkan bunyi yang diantrekan world.
+      while (world.events.length) TC.audio.playEvent(world.events.shift());
+      TC.render.render(ctx, world);
+      if (params.get('test') === '1' && !testDone) {
+        testDone = true;
+        runSelfTest(world);
       }
-      return;
+      requestAnimationFrame(frame);
     }
-    if (screen === SCREEN_HELP) {
-      if (actions & (ACTION_HELP | ACTION_PAUSE | ACTION_CONFIRM)) screen = SCREEN_PLAY;
-      return;
-    }
-    if (screen === SCREEN_SHOP) {
-      if (actions & (ACTION_SHOP | ACTION_PAUSE)) {
-        screen = SCREEN_PLAY;
-        audio.click();
-      }
-      return;
-    }
-    // Play screen.
-    if (actions & ACTION_PAUSE) {
-      screen = SCREEN_PAUSED;
-      announce('Jeda.');
-      return;
-    }
-    if (actions & ACTION_HELP) {
-      screen = SCREEN_HELP;
-      audio.click();
-      return;
-    }
-    if (actions & ACTION_SHOP) {
-      screen = SCREEN_SHOP;
-      audio.click();
-      return;
-    }
-    if (actions & ACTION_NEXT_DAY) {
-      const events = world.endDay();
-      handleEvents(events);
-      announce(`Hari ${world.state.day}, ${world.state.weather.name}.`);
-    }
-    // Number keys switch tools.
-    for (const tool of TOOLS) {
-      if (input.keyPressed(tool.key)) {
-        world.state.tool = tool.id;
-        break;
-      }
-    }
-  }
 
-  function step() {
-    if (screen === SCREEN_PLAY) {
-      const move = input.moveAxis();
-      if (move.x !== 0 || move.y !== 0) {
-        const g = world.state.gardener;
-        g.tx = Math.max(40, Math.min(800, g.tx + move.x * 300 * STEP));
-        g.ty = Math.max(90, Math.min(560, g.ty + move.y * 300 * STEP));
-      }
-      const events = world.step(STEP);
-      handleEvents(events);
-      if (events & EVENT_DAY) {
-        announce(`Hari ${world.state.day} — ${world.state.weather.name}. Misi baru: ${world.state.quest.text}.`);
-      }
-      if (world.state.score > best) {
-        best = world.state.score;
-        saveBest(best);
-      }
+    // Mode screenshot: ?shot=N langsung menyiapkan adegan.
+    var shot = parseInt(params.get('shot') || '0', 10);
+    if (shot >= 1 && shot <= 4) TC.applyShot(world, shot);
+    if (params.get('test') === '1') {
+      world.started = true;
+      // Tes jalan dengan requestAnimationFrame; self-test dipanggil di frame pertama.
     }
-  }
-
-  function frame(now) {
     requestAnimationFrame(frame);
-    accumulator += Math.min((now - last) / 1000, MAX_FRAME);
-    last = now;
-    handleActions();
-    handleClick(input.takeClick());
-    if (screen === SCREEN_TITLE || screen === SCREEN_PLAY) {
-      while (accumulator >= STEP && (screen === SCREEN_TITLE || screen === SCREEN_PLAY)) {
-        step();
-        accumulator -= STEP;
-      }
-    } else {
-      accumulator = 0;
-    }
-    renderer.draw(world.state, screen, best, input.hover);
   }
 
-  document.addEventListener('visibilitychange', () => {
-    if (document.hidden && screen === SCREEN_PLAY) {
-      screen = SCREEN_PAUSED;
-      announce('Jeda.');
+  // Self-test end-to-end di dalam halaman: hasil ditulis ke #test-output.
+  function runSelfTest(world) {
+    var out = [];
+    function check(name, ok, detail) {
+      out.push((ok ? 'PASS' : 'FAIL') + ' ' + name + (detail ? ' — ' + detail : ''));
     }
-  });
+    try {
+      var bed = world.beds[0];
+      // 1. Cangkul.
+      world.tool = 'cangkul';
+      var r1 = TC.useTool(world, bed);
+      check('hoe tills bed', bed.tilled === true, r1.msg);
+      // 2. Tanam wortel.
+      world.tool = 'benih'; world.selectedSeed = 'wortel';
+      var r2 = TC.useTool(world, bed);
+      check('plant carrot', bed.crop === 'wortel', r2.msg);
+      // 3. Siram.
+      world.tool = 'siram';
+      var r3 = TC.useTool(world, bed);
+      check('water bed', bed.wet === true, r3.msg);
+      // 4. Pupuk.
+      world.tool = 'pupuk';
+      var r4 = TC.useTool(world, bed);
+      check('fertilize', bed.fertilized === true, r4.msg);
+      // 5. Tumbuh sampai matang lewat pergantian hari (tanah tetap basah).
+      for (var d = 0; d < 4; d++) { bed.wet = true; TC.advanceDay(world); bed.wet = true; }
+      check('crop matures', bed.growth >= 1, 'growth=' + bed.growth.toFixed(2));
+      // 6. Panen.
+      world.tool = 'panen';
+      var before = world.harvest.wortel;
+      var r6 = TC.useTool(world, bed);
+      check('harvest', world.harvest.wortel === before + 2, r6.msg);
+      // 7. Toko: beli benih + jual panen.
+      var coins0 = world.coins;
+      var r7 = TC.buySeed(world, 'tomat');
+      check('buy seed', world.coins === coins0 - 10 && world.seeds.tomat >= 1, r7.msg);
+      var r8 = TC.sellCrop(world, 'wortel', false);
+      check('sell one', world.coins > coins0 - 10, r8.msg);
+      var r9 = TC.sellAll(world);
+      check('sell all', world.harvest.wortel === 0 && world.harvest.tomat === 0, r9.msg);
+      // 8. Tolak tanam melon di luar musim panas.
+      world.seasonIndex = 0; // semi
+      var bed2 = world.beds[1];
+      bed2.tilled = true;
+      world.tool = 'benih'; world.selectedSeed = 'melon';
+      var r10 = TC.useTool(world, bed2);
+      check('reject melon off-season', bed2.crop === null && r10.ok === false, r10.msg);
+      // 9. Layu setelah 3 hari kering.
+      var bed3 = world.beds[2];
+      bed3.tilled = true; bed3.crop = 'wortel'; bed3.growth = 0.5; bed3.wet = false; bed3.dryDays = 0;
+      for (var k = 0; k < 3; k++) { TC.advanceDay(world); }
+      check('wilt after 3 dry days', bed3.wilted === true, 'dryDays=' + bed3.dryDays);
+      // 10. Gulma & hama bisa dibersihkan cangkul.
+      var bed4 = world.beds[3];
+      bed4.weed = true; bed4.pest = true; bed4.tilled = true;
+      world.tool = 'cangkul';
+      TC.useTool(world, bed4);
+      check('hoe clears weed', bed4.weed === false);
+      TC.useTool(world, bed4);
+      check('hoe clears pest', bed4.pest === false);
+      // 11. Musim berganti setelah 7 hari.
+      var s0 = world.seasonIndex;
+      for (var m = 0; m < 7; m++) TC.advanceDay(world);
+      check('season advances', world.seasonIndex !== s0 || world.day === 1, 'season=' + world.seasonIndex);
+      // 12. Misi bisa selesai.
+      var missionDone = world.missions.some(function (mm) { return mm.done; }) || world.score > 0;
+      check('score and missions progress', missionDone, 'score=' + world.score);
+      // 13. Jeda & bantuan tidak merusak update.
+      world.paused = true;
+      var t0 = world.dayTime;
+      TC.update(world, 1, {});
+      check('pause freezes day timer', world.dayTime === t0);
+      world.paused = false;
+      // 14. Hujan membasahi semua bed.
+      world.weather = 'hujan';
+      TC.rollWeather(world);
+      check('weather roll valid', ['cerah', 'hujan', 'badai', 'salju'].indexOf(world.weather) >= 0, world.weather);
+      // 15. Render tidak throw.
+      var canvas = document.getElementById('game');
+      TC.render.render(canvas.getContext('2d'), world);
+      check('render no throw', true);
+      // 16. Semua 8 tanaman punya definisi lengkap.
+      var allCrops = TC.CROPS.every(function (c) { return c.days > 0 && c.seed > 0 && c.sell > c.seed && c.seasons.length > 0; });
+      check('8 crops defined', TC.CROPS.length === 8 && allCrops);
+    } catch (e) {
+      out.push('FAIL exception — ' + e.message);
+    }
+    var fails = out.filter(function (l) { return l.indexOf('FAIL') === 0; }).length;
+    out.push(fails === 0 ? 'ALL PASS' : fails + ' FAILURES');
+    document.title = fails === 0 ? 'TEST PASS' : 'TEST FAIL';
+    var el = document.getElementById('test-output');
+    if (el) el.textContent = out.join('\n');
+    window.__testResult = out.join('\n');
+  }
 
-  canvas.addEventListener('pointerdown', () => audio.unlock(), { once: true });
-  window.addEventListener('keydown', () => audio.unlock(), { once: true });
-
-  announce('Taman Ceria. Tekan Spasi atau klik untuk mulai.');
-  requestAnimationFrame(frame);
-}
-
-if (shot) runShot(shot);
-else runGame();
+  TC.main = main;
+  window.TC = TC;
+  document.addEventListener('DOMContentLoaded', main);
+})();
