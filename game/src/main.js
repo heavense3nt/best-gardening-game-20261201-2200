@@ -271,4 +271,3 @@ function runGame() {
 
 if (shot) runShot(shot);
 else runGame();
-

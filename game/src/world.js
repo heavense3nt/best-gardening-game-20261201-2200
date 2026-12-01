@@ -432,7 +432,7 @@ export function createWorld(random) {
     }
     for (let i = state.birds.length - 1; i >= 0; i -= 1) {
       state.birds[i].x += state.birds[i].speed * dt;
-      if (state.birds[i].x > FIELD_WIDTH + 60) state.birds.splice(i, 1);
+      if (state.birds[i].x > 1280 + 60) state.birds.splice(i, 1);
     }
     for (let i = state.rainDrops.length - 1; i >= 0; i -= 1) {
       const drop = state.rainDrops[i];
@@ -443,8 +443,6 @@ export function createWorld(random) {
     for (const plot of plots) plot.wiggle += dt;
     return events;
   }
-
-  const FIELD_WIDTH = 1280;
 
   reset();
   return {
